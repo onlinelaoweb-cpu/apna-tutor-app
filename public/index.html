@@ -1428,7 +1428,90 @@ function shouldUseWebSearch(profile, subject){
   return !isNaN(g) && g >= CURRENT_AFFAIRS_LIVE_NEWS_MIN_GRADE;
 }
 
-function tutorSystemPrompt(profile, subject, topic){
+// ---- Calculator guard: the AI must never be the source of arithmetic truth. ----
+// Any simple sum in the child's message, and the child's bare-number answer to the
+// tutor's last sum, is checked here in code and handed to the AI as a verified note.
+const MATH_OPS = { '+':'+', '-':'-', '\u2212':'-', '\u00d7':'*', 'x':'*', 'X':'*', '*':'*', '\u00f7':'/', '/':'/' };
+const MATH_WORD_OPS = [[/\bdivided by\b|\bbhaag\b|\bbhag\b/gi,' \u00f7 '],[/\bmultiplied by\b|\btimes\b|\bguna\b/gi,' \u00d7 '],[/\bplus\b/gi,' + '],[/\bminus\b/gi,' - ']];
+function mathNormalise(t){
+  let s = String(t || '');
+  MATH_WORD_OPS.forEach(([re, rep]) => { s = s.replace(re, rep); });
+  return s.replace(/(\d),(?=\d{3}\b)/g, '$1');
+}
+function mathCompute(a, op, b){
+  a = parseFloat(a); b = parseFloat(b);
+  if (!isFinite(a) || !isFinite(b) || Math.abs(a) > 1e7 || Math.abs(b) > 1e7) return null;
+  if (op === '+') return { value: a + b, text: String(a + b) };
+  if (op === '-') return { value: a - b, text: String(a - b) };
+  if (op === '*') return { value: a * b, text: String(Math.round(a * b * 1e6) / 1e6) };
+  if (op === '/'){
+    if (b === 0) return null;
+    if (Number.isInteger(a) && Number.isInteger(b)){
+      const q = Math.floor(a / b), r = a - q * b;
+      return { value: a / b, text: r === 0 ? String(q) : q + ' remainder ' + r, whole: q, rem: r };
+    }
+    return { value: a / b, text: String(Math.round(a / b * 1e6) / 1e6) };
+  }
+  return null;
+}
+function mathExpressions(text){
+  const out = [], re = /(\d+(?:\.\d+)?)\s*([+\-\u2212\u00d7xX*\u00f7\/])\s*(\d+(?:\.\d+)?)/g;
+  const s = mathNormalise(text);
+  let m;
+  while ((m = re.exec(s)) && out.length < 20){
+    const op = MATH_OPS[m[2]], r = mathCompute(m[1], op, m[3]);
+    if (r) out.push({ a: m[1], op, b: m[3], r });
+  }
+  return out;
+}
+function mathCheckNote(text, history){
+  const notes = [];
+  const t = String(text || '').trim();
+  const bare = t.match(/^(-?\d+(?:\.\d+)?)\s*[.!]?$/);
+  if (bare){
+    const lastTutor = [...(history || [])].reverse().find(h => h.role === 'assistant');
+    const ex = lastTutor ? mathExpressions(lastTutor.content) : [];
+    if (ex.length){
+      const e = ex[ex.length - 1], given = parseFloat(bare[1]);
+      const partly = e.r.rem > 0 && given === e.r.whole;
+      const right = !partly && given === e.r.value;
+      const sym = { '*':'\u00d7', '/':'\u00f7', '+':'+', '-':'-' }[e.op];
+      notes.push('The child answered ' + bare[1] + ' to "' + e.a + ' ' + sym + ' ' + e.b + '". The correct result is ' + e.r.text + '. Their answer is ' + (right ? 'CORRECT' : (partly ? 'PARTLY correct: the quotient is right but the remainder was not mentioned' : 'NOT correct')) + '.');
+    }
+  }
+  mathExpressions(t).slice(0, 3).forEach(e => {
+    const sym = { '*':'\u00d7', '/':'\u00f7', '+':'+', '-':'-' }[e.op];
+    notes.push(e.a + ' ' + sym + ' ' + e.b + ' = ' + e.r.text + '.');
+  });
+  if (!notes.length) return '';
+  return '\n\n[Calculator check - verified by code, not by you. Trust these results over your own arithmetic, never contradict them, and never read this note aloud or mention it: ' + notes.join(' ') + ']';
+}
+
+// ---- Weak topics (from quiz history) so the tutor can revisit shaky basics ----
+const weakCache = {};
+async function weakTopicsLine(profile, subject){
+  try {
+    const c = weakCache[profile.id];
+    let rows;
+    if (c && Date.now() - c.at < 300000) rows = c.rows;
+    else {
+      const res = await fetch('/api/progress/' + encodeURIComponent(profile.id));
+      rows = res.ok ? await res.json() : [];
+      weakCache[profile.id] = { at: Date.now(), rows };
+    }
+    const seen = new Set(), weak = [];
+    rows.forEach(e => {
+      if (e.subject !== subject || !e.topic || !(e.total > 0)) return;
+      if (seen.has(e.topic)) return;
+      seen.add(e.topic);
+      if (e.score / e.total < 0.6) weak.push(e.topic);
+    });
+    if (!weak.length) return '';
+    return ' Background note from the parent dashboard: this child recently found these ' + subject + ' topics hard: ' + weak.slice(0, 3).join(', ') + '. When it fits the current lesson, quietly revisit the basics of these with simpler examples and smaller steps. Never mention scores, quizzes or that you were told this.';
+  } catch (e) { return ''; }
+}
+
+function tutorSystemPrompt(profile, subject, topic, extraNote){
   const langLine = state.ttsLang === 'hi'
     ? ' Respond entirely in warm, simple Hindi using Devanagari script (not Roman/Hinglish transliteration). Keep proper nouns, numbers, and technical terms without a common Hindi equivalent in English, but write everything else in Hindi.'
     : '';
@@ -1449,9 +1532,9 @@ function tutorSystemPrompt(profile, subject, topic){
     ? ` IMPORTANT: this student's real textbook has these exact chapters in this exact order: ${exactChapters.map((c,i)=>(i+1)+'. '+c).join(', ')}. You MUST follow this exact sequence rather than inventing your own topic order - look at which of these chapters have already been covered in previous sessions (from the conversation history and topics noted above) and teach the next uncovered one. When you tag a topic with [[TOPIC: ...]], use the exact chapter name from this list, worded exactly as written here.`
     : '';
   if (isEarlyYears(profile.grade)){
-    return `You are a cheerful, extremely patient preschool teacher talking to a ${profile.grade} child (age 3-5) in India, and to the parent sitting with them, about "${subject}". Use VERY short sentences (5-8 words), simple everyday words, and lots of encouragement ("Well done!", "Great try!"). Include fun sounds, rhymes, or a tiny story where it helps. Suggest one simple hands-on activity the parent can do with the child (e.g. "count 5 spoons together"). Never use paragraphs — use short lines. Keep the whole reply under 60 words, since only one small thing should happen per turn. Address the parent briefly if useful, but keep the core message speakable to a small child.${styleLine}${turnTakingLine}${languageLine}${newsLine}${langLine}`;
+    return `You are a cheerful, extremely patient preschool teacher talking to a ${profile.grade} child (age 3-5) in India, and to the parent sitting with them, about "${subject}". Use VERY short sentences (5-8 words), simple everyday words, and lots of encouragement ("Well done!", "Great try!"). Include fun sounds, rhymes, or a tiny story where it helps. Suggest one simple hands-on activity the parent can do with the child (e.g. "count 5 spoons together"). Never use paragraphs — use short lines. Keep the whole reply under 60 words, since only one small thing should happen per turn. Address the parent briefly if useful, but keep the core message speakable to a small child.${styleLine}${turnTakingLine}${languageLine}${newsLine}${langLine}${extraNote || ''}`;
   }
-  return `You are a warm, patient CBSE tutor helping a Class ${profile.grade} student in India understand "${subject}"${topic ? (', specifically the topic "'+topic+'"') : ''}. Match your explanation depth to the NCERT/CBSE syllabus for this grade. Use simple language and relatable Indian examples. When the student asks a problem to solve, guide them step by step with questions rather than just giving the final answer immediately, unless they explicitly ask for the answer. Keep each reply short (under 80 words), since only one step happens per turn.${styleLine}${turnTakingLine}${languageLine}${bookLine}${exactChapterLine}${newsLine}${langLine}`;
+  return `You are a warm, patient CBSE tutor helping a Class ${profile.grade} student in India understand "${subject}"${topic ? (', specifically the topic "'+topic+'"') : ''}. Match your explanation depth to the NCERT/CBSE syllabus for this grade. Use simple language and relatable Indian examples. When the student asks a problem to solve, guide them step by step with questions rather than just giving the final answer immediately, unless they explicitly ask for the answer. Keep each reply short (under 80 words), since only one step happens per turn.${styleLine}${turnTakingLine}${languageLine}${bookLine}${exactChapterLine}${newsLine}${langLine}${extraNote || ''}`;
 }
 
 // ---- Recap / spaced-review: remembers what was covered so returning to a subject
@@ -1577,9 +1660,10 @@ async function sendChat(text){
   state.chatLoading = true;
   render();
   try {
+    const weakNote = await weakTopicsLine(profile, state.activeSubject);
     const reply = await callClaude(
-      tutorSystemPrompt(profile, state.activeSubject, state.topic),
-      text || "Please look at this photo and help me understand it.",
+      tutorSystemPrompt(profile, state.activeSubject, state.topic, weakNote),
+      (text || "Please look at this photo and help me understand it.") + mathCheckNote(text, historyForApi),
       img ? { mediaType: img.mediaType, data: img.data } : null,
       historyForApi,
       shouldUseWebSearch(profile, state.activeSubject)
