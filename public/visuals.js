@@ -9,8 +9,12 @@
     { t: '3. Guna aur bhaag saath-saath', f: function (c) { groups(c, 12, 6, 2, 2, [['6 \u00d7 2 = 12', 0], ['12 \u00f7 2 = 6', 1]]); } },
     { t: '4. Bachi hui cheez (remainder)', f: function (c) { groups(c, 16, 5, 3, 3, [['3 dher bane, 1 bachi (laal)', 0], ['16 \u00f7 5 = 3, remainder 1', 1]]); } },
     { t: '5. Bada number todo: 96 \u00f7 2', f: function (c) { lines(c, [['96 = 90 + 6', 0], ['90 \u00f7 2 = 45', 0], ['6 \u00f7 2 = 3', 0], ['45 + 3 = 48', 1]]); } },
-    { t: '6. Kahani wala sawaal: 36 \u00f7 4', f: function (c) { groups(c, 36, 4, 9, 3, [['36 pencils, har case mein 4: 9 case', 0], ['36 \u00f7 4 = 9', 1]]); } }
+    { t: '6. Kahani wala sawaal: 36 \u00f7 4', f: function (c) { groups(c, 36, 4, 9, 3, [['36 pencils, har case mein 4: 9 case', 0], ['36 \u00f7 4 = 9', 1]]); } },
+    { t: 'Olympiad Box A: 2 ) 96', f: function (c) { longDiv(c, 96, 2, 'Box A: 96 ko 2 se bhaag karna hai'); } },
+    { t: 'Olympiad Box B: 3 ) 48', f: function (c) { longDiv(c, 48, 3, 'Box B: Box A ka jawab 48 ko 3 se bhaag karo'); } },
+    { t: 'Olympiad Box C: 5 ) 16', f: function (c) { longDiv(c, 16, 5, 'Box C: Box B ka jawab 16 ko 5 se bhaag karo', true); } }
   ];
+  const BOX_START = 6;
 
   let timers = [], idx = 0, stage = null, title = null, indicator = null;
 
@@ -69,6 +73,113 @@
     arr.forEach(function (a, i) { line(c, a[0], 300 + i * 900, a[1]); });
   }
 
+
+  // Step-by-step long division in the school box format (divisor outside, dividend under the bar).
+  function longDiv(c, dividend, divisor, intro, askRemainder) {
+    const digits = String(dividend).split('').map(Number), n = digits.length;
+    // work out the steps
+    let s0 = 0, cur = digits[0];
+    while (cur < divisor && s0 < n - 1) { s0++; cur = cur * 10 + digits[s0]; }
+    const steps = [];
+    let i = s0, rem = 0;
+    for (;;) {
+      const q = Math.floor(cur / divisor), prod = q * divisor;
+      rem = cur - prod;
+      steps.push({ i: i, cur: cur, q: q, prod: prod, rem: rem });
+      if (i === n - 1) break;
+      i++;
+      cur = rem * 10 + digits[i];
+    }
+    const quotient = steps.map(function (x) { return x.q; }).join('');
+
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:46px repeat(' + n + ',36px);grid-auto-rows:40px;justify-content:center;font-family:monospace;font-size:28px;font-weight:700';
+    c.appendChild(grid);
+    const cap = document.createElement('p');
+    cap.style.cssText = 'margin:0;min-height:48px;text-align:center;font-size:17px;font-weight:700;color:#222';
+    c.appendChild(cap);
+    const res = document.createElement('p');
+    res.style.cssText = 'margin:0;text-align:center;font-size:24px;font-weight:700;color:#E0793C;min-height:34px';
+    c.appendChild(res);
+
+    function cell(txt, row, col, color, extra) {
+      const d = document.createElement('div');
+      d.textContent = txt;
+      d.style.cssText = 'grid-row:' + row + ';grid-column:' + col + ';text-align:center;line-height:40px;color:' + (color || '#222') + ';' + (extra || '');
+      grid.appendChild(d);
+      return d;
+    }
+    // static frame: divisor and dividend with the bar
+    const divCell = cell(String(divisor), 2, 1, '#222', 'border-right:3px solid #222');
+    const dCells = digits.map(function (d, k) { return cell(String(d), 2, k + 2, '#222', 'border-top:3px solid #222'); });
+    function mark(from, to, on) { for (let k = from; k <= to; k++) dCells[k].style.background = on ? '#FFE9A8' : ''; }
+    // write a number right-aligned so that its last digit sits in dividend column `endIdx`
+    function writeNum(num, row, endIdx, color, delay, withLine, prefix) {
+      const str = String(num);
+      for (let k = 0; k < str.length; k++) {
+        const col = endIdx - (str.length - 1 - k) + 2;
+        const d = cell(str[k], row, col, color, withLine ? 'border-top:2px solid #444' : '');
+        appear(d, delay);
+      }
+      if (prefix) {
+        const col = endIdx - str.length + 2;
+        appear(cell(prefix, row, Math.max(col, 1), color), delay);
+      }
+    }
+
+    const acts = [];
+    acts.push(function () {
+      cap.textContent = intro;
+      mark(0, s0, true);
+    });
+    let row = 3;
+    steps.forEach(function (st, k) {
+      const startIdx = st.i - String(st.cur).length + 1;
+      const prodRow = row, remRow = row + 1;
+      acts.push(function () {
+        if (k === 0 && s0 > 0) cap.textContent = digits.slice(0, s0).join('') + ' chhota hai ' + divisor + ' se, isliye ' + st.cur + ' lo. ' + st.cur + ' mein ' + divisor + ' kitni baar? ' + divisor + ' \u00d7 ' + st.q + ' = ' + st.prod + ', to ' + st.q;
+        else cap.textContent = st.cur + ' mein ' + divisor + ' kitni baar? ' + divisor + ' \u00d7 ' + st.q + ' = ' + st.prod + ', to ' + st.q;
+        const qc = cell(String(st.q), 1, st.i + 2, '#E0793C');
+        appear(qc, 0);
+      });
+      acts.push(function () {
+        cap.textContent = st.q + ' \u00d7 ' + divisor + ' = ' + st.prod + ' neeche likho aur ghatao';
+        writeNum(st.prod, prodRow, st.i, '#3B6EA5', 0, false, '\u2212');
+      });
+      acts.push(function () {
+        cap.textContent = st.cur + ' \u2212 ' + st.prod + ' = ' + st.rem + (st.rem === 0 ? ' (kuch nahi bacha)' : ' bacha');
+        // the line and remainder under the product
+        const ps = String(st.prod), rs = String(st.rem);
+        for (let q2 = 0; q2 < ps.length; q2++) {
+          const idxCol = st.i - (ps.length - 1 - q2);
+          const ch = (ps.length - 1 - q2) < rs.length ? rs[rs.length - 1 - (ps.length - 1 - q2)] : '';
+          appear(cell(ch, remRow, idxCol + 2, '#2E7D32', 'border-top:2px solid #444'), 0);
+        }
+        if (rs.length > ps.length) writeNum(st.rem, remRow, st.i, '#2E7D32', 0, false);
+      });
+      if (k < steps.length - 1) {
+        acts.push(function () {
+          const nx = steps[k + 1];
+          cap.textContent = 'Agla ank ' + digits[st.i + 1] + ' neeche utaaro: ' + nx.cur;
+          mark(st.i + 1, st.i + 1, true);
+          appear(cell(String(digits[st.i + 1]), remRow, st.i + 3, '#222', 'background:#FFE9A8'), 0);
+        });
+      }
+      row += 2;
+    });
+    acts.push(function () {
+      mark(0, n - 1, false);
+      const last = steps[steps.length - 1];
+      cap.textContent = last.rem === 0
+        ? 'Kuch nahi bacha, to remainder 0. Jawab (quotient) ' + quotient
+        : 'Quotient ' + quotient + ', aur ' + last.rem + ' bacha. Wahi remainder hai!';
+      res.textContent = dividend + ' \u00f7 ' + divisor + ' = ' + quotient + (last.rem ? ', remainder ' + last.rem : '');
+      appear(res, 0);
+      if (askRemainder && last.rem) { res.textContent += '  \u2192  Box C ka remainder = ' + last.rem; }
+    });
+    acts.forEach(function (fn, k) { later(fn, 500 + k * 1900); });
+  }
+
   function show(n) {
     idx = n;
     timers.forEach(clearTimeout);
@@ -95,7 +206,7 @@
     return b;
   }
 
-  function open() {
+  function open(startIndex) {
     if (document.getElementById('visuals-overlay')) return;
     const o = document.createElement('div');
     o.id = 'visuals-overlay';
@@ -125,10 +236,11 @@
     o.appendChild(card);
     o.addEventListener('click', function (e) { if (e.target === o) close(); });
     document.body.appendChild(o);
-    show(0);
+    show(typeof startIndex === 'number' ? startIndex : 0);
   }
 
-  window.showDivisionAnimation = open;
+  window.showDivisionAnimation = function (i) { open(i); };
+  window.showOlympiadBoxes = function () { open(BOX_START); };
 
   // Add a "watch the animation" button to the Maths tutor chat.
   if (typeof renderChat === 'function') {
@@ -139,7 +251,9 @@
         if (wrap && wrap.insertBefore && typeof state !== 'undefined' && state.activeSubject === 'Mathematics' && !state.callMode) {
           const row = document.createElement('div');
           row.style.cssText = 'margin:0 0 8px;display:flex;justify-content:flex-end';
-          row.appendChild(btn('\ud83c\udfac Bhaag (division) animation dekho', open, 'padding:8px 12px;font-size:14px'));
+          row.style.cssText += ';gap:8px;flex-wrap:wrap';
+          row.appendChild(btn('\ud83d\udcdd Olympiad box sawaal', function () { open(BOX_START); }, 'padding:8px 12px;font-size:14px'));
+          row.appendChild(btn('\ud83c\udfac Bhaag (division) animation dekho', function () { open(0); }, 'padding:8px 12px;font-size:14px'));
           wrap.insertBefore(row, wrap.firstChild);
         }
       } catch (e) { /* never break the chat because of the animation button */ }
