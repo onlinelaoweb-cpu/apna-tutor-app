@@ -3,7 +3,7 @@
 // API calls (/api/*) always go to the network - tutoring and quizzes need
 // a live connection, so this does NOT try to fake offline AI responses.
 
-const CACHE_NAME = 'apna-tutor-shell-v6';
+const CACHE_NAME = 'apna-tutor-shell-v7';
 const SHELL_FILES = [
   '/',
   '/manifest.json',
@@ -13,6 +13,7 @@ const SHELL_FILES = [
   '/offline.html',
   '/readwrite.js',
   '/extras.js',
+  '/visuals.js',
 ];
 
 self.addEventListener('install', (event) => {
